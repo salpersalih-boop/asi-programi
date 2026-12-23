@@ -9999,6 +9999,296 @@
   $('#new-quote-btn')?.addEventListener('click', () => Dashboard.showQuote());
 
   // Başlat
+  /* ─── 🔍 Genel arama: görev, not, kitap, ders, sınav, hedef ─── */
+  const GlobalSearch = {
+    PER_GROUP: 6,
+    _results: [],
+    _sel: 0,
+
+    // Türkçe harf farkını yok sayar: "calisma" yazınca "Çalışma" da bulunur
+    norm(v) {
+      return String(v || '').toLocaleLowerCase('tr-TR')
+        .replace(/ı/g, 'i').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    },
+
+    // "madencilik" → "madenciliği" (k/ğ yumuşaması) da eşleşsin
+    has(hay, w) { return hay.includes(w) || (w.length > 3 && w.endsWith('k') && hay.includes(w.slice(0, -1) + 'g')); },
+
+    groups() {
+      const list = (k) => { const v = Storage.get(k, []); return Array.isArray(v) ? v : []; };
+      const status = { todo: 'Yapılacak', done: 'Bitti' };
+      const day = (d) => d ? new Date(d + 'T00:00:00').toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }) : '';
+      return [
+        { page: 'kanban', icon: '📋', name: 'Görevler', items: () => list('asi_tasks').map(t => ({
+          id: t.id, title: t.title, text: t.desc, sub: [status[t.status] || 'Devam ediyor', day(t.due)].filter(Boolean).join(' · ') })) },
+        { page: 'notebook', icon: '📝', name: 'Notlar', items: () => list('asi_notes').map(n => {
+          const lines = String(n.content || '').split('\n').map(x => x.trim()).filter(Boolean);
+          return { id: n.id, title: n.title || lines[0] || 'Başlıksız not', text: n.content, sub: '', snippet: true };
+        }) },
+        { page: 'books', icon: '📚', name: 'Kitaplar', items: () => list('asi_books').map(b => ({
+          id: b.id, title: b.title, text: `${b.author || ''} ${b.notes || ''}`, sub: b.author || '' })) },
+        { page: 'attendance', kind: 'course', icon: '🎓', name: 'Dersler', items: () => list('asi_attendance_courses').map(c => ({
+          id: c.id, title: c.name, text: c.code, sub: [c.code, c.day, c.time].filter(Boolean).join(' · ') })) },
+        { page: 'attendance', kind: 'exam', icon: '⏰', name: 'Sınavlar', items: () => list('asi_exams').map(e => ({
+          id: e.id, title: School.examTitle(e), text: '', sub: [day(e.date), e.time].filter(Boolean).join(' · ') })) },
+        { page: 'goals', icon: '🎯', name: 'Haftalık Hedefler', items: () => list('asi_goals').map(g => ({
+          id: g.id, title: g.title, text: '', sub: g.done ? 'Tamamlandı' : 'Devam ediyor', key: g.periodKey })) },
+      ].filter(g => ModuleManager.isModuleVisible(g.page));
+    },
+
+    find(q) {
+      const words = this.norm(q).split(/\s+/).filter(Boolean);
+      if (!words.length) return [];
+      return this.groups().map(g => {
+        const hits = g.items().map(it => {
+          const title = this.norm(it.title), all = title + ' ' + this.norm(it.text) + ' ' + this.norm(it.sub);
+          if (!words.every(w => this.has(all, w))) return null;
+          const score = title.startsWith(words[0]) ? 0 : words.every(w => this.has(title, w)) ? 1 : 2;
+          return { ...it, score };
+        }).filter(Boolean).sort((a, b) => a.score - b.score);
+        return { ...g, total: hits.length, hits: hits.slice(0, this.PER_GROUP) };
+      }).filter(g => g.total);
+    },
+
+    // Notun içinde kelimenin geçtiği satırı göster
+    snippet(it, q) {
+      const w = this.norm(q).split(/\s+/).filter(Boolean)[0];
+      const line = String(it.text || '').split('\n').find(l => this.has(this.norm(l), w)) || '';
+      return line.trim() === String(it.title).trim() ? '' : line.trim().slice(0, 90);
+    },
+
+    build() {
+      if (this.el) return;
+      const el = this.el = document.createElement('div');
+      el.className = 'gs-overlay hidden';
+      el.innerHTML = `
+        <div class="gs-card" role="dialog" aria-modal="true" aria-label="Arama">
+          <div class="gs-top"><span aria-hidden="true">🔍</span>
+            <input type="search" id="gs-input" placeholder="Görev, not, kitap, ders, sınav ara…" autocomplete="off" aria-label="Ara" aria-controls="gs-list">
+            <button type="button" class="gs-x" aria-label="Kapat">✕</button></div>
+          <div class="gs-list" id="gs-list" aria-live="polite"></div>
+        </div>`;
+      document.body.appendChild(el);
+      const input = this.input = el.querySelector('#gs-input');
+      input.addEventListener('input', () => { this._sel = 0; this.render(); });
+      el.addEventListener('click', (e) => {
+        if (e.target === el || e.target.closest('.gs-x')) return this.close();
+        const row = e.target.closest('[data-gs]');
+        if (row) this.go(this._results[+row.dataset.gs]);
+      });
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return this.close(); }
+        if (e.key === 'Tab') {
+          // Odak pencerenin içinde kalsın
+          const f = [...el.querySelectorAll('input, button')], first = f[0], last = f[f.length - 1];
+          if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+          else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+          return;
+        }
+        if (e.target !== input || !this._results.length) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          const n = this._results.length;
+          this._sel = (this._sel + (e.key === 'ArrowDown' ? 1 : n - 1)) % n;
+          this.mark();
+        } else if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); this.go(this._results[this._sel]); }
+      });
+    },
+
+    mark() {
+      this.el.querySelectorAll('[data-gs]').forEach((r, i) => {
+        r.classList.toggle('is-sel', i === this._sel);
+        if (i === this._sel) r.scrollIntoView({ block: 'nearest' });
+      });
+    },
+
+    render() {
+      const esc = Dashboard.escapeHtml, q = this.input.value.trim(), box = this.el.querySelector('#gs-list');
+      this._results = [];
+      if (!q) { box.innerHTML = '<div class="gs-empty">Aradığın kelimeyi yaz. Türkçe harf kullanmasan da bulur.</div>'; return; }
+      const found = this.find(q);
+      if (!found.length) { box.innerHTML = `<div class="gs-empty">“${esc(q)}” için sonuç yok.</div>`; return; }
+      box.innerHTML = found.map(g => `
+        <div class="gs-group">${g.name}${g.total > g.hits.length ? ` <span>ilk ${g.hits.length} / ${g.total}</span>` : ''}</div>` +
+        g.hits.map(it => {
+          const i = this._results.push({ page: g.page, kind: g.kind, id: it.id, key: it.key }) - 1;
+          const sub = it.snippet ? this.snippet(it, q) : it.sub;
+          return `<button type="button" class="gs-row" data-gs="${i}"><span class="gs-ico" aria-hidden="true">${g.icon}</span>
+            <span class="gs-txt"><b>${esc(it.title || 'Adsız')}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
+        }).join('')).join('');
+      this.mark();
+    },
+
+    async go(r) {
+      if (!r) return;
+      this.close(false);
+      if (r.page === 'goals') {
+        // Hedefin bulunduğu haftaya git
+        for (let o = 0; o <= 60; o++) {
+          const hit = [o, -o].find(x => { Goals.weekOffset = x; return Goals.getWeekKey(Goals.getCurrentMonday()) === r.key; });
+          if (hit !== undefined) break;
+          Goals.weekOffset = 0;
+        }
+        return Nav.goTo('goals');
+      }
+      Nav.goTo(r.page);
+      try {
+        if (r.page === 'kanban') { await Kanban.render(); Kanban.openForm(r.id); }
+        else if (r.page === 'notebook') { await Notebook.render(); await Notebook.openNote(r.id); }
+        else if (r.page === 'books') { await Books.render(); Books.openDetailModal(r.id); }
+        else if (r.kind === 'exam') { School.setTab('exams'); School.openExamForm(r.id); }
+        else { await Attendance.render(); Attendance.openCourseForm(r.id); }
+      } catch (e) { console.warn('Arama sonucu açılamadı:', e); }
+    },
+
+    open() {
+      this.build();
+      if (Tour.active) return;
+      this.el.classList.remove('hidden');
+      this.input.value = '';
+      this._sel = 0;
+      this.render();
+      this.input.focus();
+    },
+    close(refocus = true) {
+      this.el.classList.add('hidden');
+      if (refocus) $('#global-search-btn')?.focus();
+    },
+
+    init() {
+      $('#global-search-btn')?.addEventListener('click', () => this.open());
+      document.addEventListener('keydown', (e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'k') return;
+        if ($('#app')?.classList.contains('hidden')) return;
+        // Açık bir form varken üstüne açılmasın
+        if ([...document.querySelectorAll('.modal-overlay, .acct-root, .pv-modal')].some(m => !m.classList.contains('hidden'))) return;
+        e.preventDefault();
+        this.open();
+      });
+    }
+  };
+
+  /* ─── 👋 Tanıtım turu: ilk girişte bir kez, 4 adım ─── */
+  const Tour = {
+    KEY: 'asi_tour_done',
+    active: false,
+    ALL: [
+      { sel: '#today-card, #today-grid', title: 'Planova\'ya hoş geldin 👋', text: 'Burası ana sayfan. Bugünkü işlerin, derslerin ve yaklaşan sınavların burada toplanır. Bir şey ararsan üstteki 🔍 düğmesini kullan.' },
+      { sel: '.nav-link[data-page="kanban"]', page: 'kanban', menu: true, title: 'Görevlerin 📋', text: 'Yapacaklarını buraya ekle. Tarih verebilir, her gün ya da her hafta tekrarlatabilirsin.' },
+      { sel: '.nav-link[data-page="attendance"]', page: 'attendance', menu: true, title: 'Derslerin ve sınavların 🎓', text: 'Ders programını bir kez gir; devamsızlık hakkını ve sınavlara kalan günü Planova saysın.' },
+      { sel: '#top-avatar', title: 'Hesabın 👤', text: 'Adını ve şifreni değiştirmek, verilerini yedeklemek ya da çıkış yapmak için buraya bas.' },
+    ],
+
+    start() {
+      if (this.active) return;
+      this.active = true;
+      this.i = 0;
+      this.steps = this.ALL.filter(s => !s.page || ModuleManager.isModuleVisible(s.page));
+      Nav.goTo('dashboard');
+      window.scrollTo(0, 0);
+      const el = this.el = document.createElement('div');
+      el.className = 'tour';
+      el.innerHTML = `<div class="tour-hole"></div>
+        <div class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-t" aria-describedby="tour-p">
+          <div class="tour-n"></div><h4 id="tour-t"></h4><p id="tour-p"></p>
+          <div class="tour-btns"><button type="button" class="btn btn-ghost btn-sm" data-t="skip">Geç</button>
+            <span></span><button type="button" class="btn btn-ghost btn-sm" data-t="prev">Geri</button>
+            <button type="button" class="btn btn-primary btn-sm" data-t="next"></button></div></div>`;
+      document.body.appendChild(el);
+      el.addEventListener('click', (e) => {
+        const t = e.target.closest('[data-t]')?.dataset.t;
+        if (t === 'skip') this.end();
+        else if (t === 'prev') { this.i--; this.show(); }
+        else if (t === 'next') { if (++this.i >= this.steps.length) this.end(); else this.show(); }
+      });
+      this._key = (e) => {
+        if (e.key === 'Escape') { e.preventDefault(); return this.end(); }
+        if (e.key !== 'Tab') return;
+        const f = [...el.querySelectorAll('button')].filter(b => !b.classList.contains('hidden'));
+        const at = f.indexOf(document.activeElement);
+        e.preventDefault();
+        f[(at + (e.shiftKey ? f.length - 1 : 1)) % f.length].focus();
+      };
+      this._size = () => this.place();
+      document.addEventListener('keydown', this._key);
+      window.addEventListener('resize', this._size);
+      this.show();
+    },
+
+    menu(open) {
+      $('#sidebar')?.classList.toggle('open', open);
+      $('#sidebar-overlay')?.classList.toggle('active', open);
+    },
+
+    show() {
+      const s = this.steps[this.i], last = this.i === this.steps.length - 1;
+      const small = getComputedStyle($('#menu-toggle')).display !== 'none';
+      this.menu(!!s.menu && small);
+      this.el.querySelector('.tour-n').textContent = `${this.i + 1} / ${this.steps.length}`;
+      this.el.querySelector('h4').textContent = s.title;
+      this.el.querySelector('p').textContent = s.text;
+      this.el.querySelector('[data-t="prev"]').classList.toggle('hidden', !this.i);
+      this.el.querySelector('[data-t="skip"]').classList.toggle('hidden', last);
+      const next = this.el.querySelector('[data-t="next"]');
+      next.textContent = last ? 'Başlayalım' : 'İleri';
+      this.place();
+      clearTimeout(this._late);
+      this._late = setTimeout(() => this.place(), 380); // yan menü kayarak açılıyor
+      next.focus({ preventScroll: true });
+    },
+
+    place() {
+      if (!this.active) return;
+      const hole = this.el.querySelector('.tour-hole'), card = this.el.querySelector('.tour-card');
+      const t = $$(this.steps[this.i].sel)[0];
+      t?.scrollIntoView({ block: 'nearest' });
+      const r = t?.getBoundingClientRect(), W = innerWidth, H = innerHeight, m = 12;
+      const cw = card.offsetWidth, ch = card.offsetHeight;
+      let x = (W - cw) / 2, y = (H - ch) / 2;
+      if (r && r.width) {
+        const b = Math.min(r.bottom + 6, H - m), top = Math.max(r.top - 6, 4);
+        Object.assign(hole.style, { left: r.left - 6 + 'px', top: top + 'px', width: r.width + 12 + 'px', height: b - top + 'px' });
+        if (b + m + ch < H) { y = b + m; x = r.left; }
+        else if (r.right + m + cw < W) { x = r.right + m; y = r.top; }
+        else if (top - m - ch > 0) { y = top - m - ch; x = r.left; }
+        else y = H - ch - m;
+      } else Object.assign(hole.style, { left: '50%', top: '50%', width: '0', height: '0' });
+      card.style.left = Math.max(m, Math.min(x, W - cw - m)) + 'px';
+      card.style.top = Math.max(m, Math.min(y, H - ch - m)) + 'px';
+    },
+
+    end() {
+      if (!this.active) return;
+      this.active = false;
+      clearTimeout(this._late);
+      Storage.set(this.KEY, true);
+      this.menu(false);
+      document.removeEventListener('keydown', this._key);
+      window.removeEventListener('resize', this._size);
+      this.el.remove();
+    },
+
+    init() {
+      $('#tour-restart-btn')?.addEventListener('click', () => this.start());
+      if (Storage.get(this.KEY, false)) return;
+      // Zaten kullanan kişiye gösterme
+      const used = ['asi_tasks', 'asi_notes', 'asi_books', 'asi_attendance_courses', 'asi_exams', 'asi_goals', 'asi_workout_history']
+        .some(k => { const v = Storage.get(k, []); return Array.isArray(v) && v.length > 0; });
+      if (used) { Storage.set(this.KEY, true); return; }
+      // Karşılama ekranı kapanıp ana sayfa görününce başla
+      let n = 0;
+      const wait = setInterval(() => {
+        if (++n > 240 || Nav.current !== 'dashboard') return clearInterval(wait);
+        const splash = $('#splash-screen');
+        const busy = $('#app')?.classList.contains('hidden') || (splash && getComputedStyle(splash).display !== 'none')
+          || [...document.querySelectorAll('.modal-overlay, .acct-root, .pv-modal, .gs-overlay')].some(m => !m.classList.contains('hidden'));
+        if (busy) return;
+        clearInterval(wait);
+        this.start();
+      }, 500);
+    }
+  };
+
   async function boot() {
     Theme.init();
     Splash.init();
@@ -10047,6 +10337,9 @@
       const page = new URLSearchParams(location.search).get('page');
       if (page && ModuleManager.isModuleVisible(page) && document.getElementById(`page-${page}`)) Nav.goTo(page);
     } catch (_) {}
+
+    GlobalSearch.init();
+    Tour.init();
   }
 
   if (document.readyState === 'loading') {
