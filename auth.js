@@ -45,7 +45,7 @@
     if (appLoaded) return;
     appLoaded = true;
     const s  = document.createElement('script');
-    s.src    = 'script.js?v=7.7';
+    s.src    = 'script.js?v=7.8';
     document.body.appendChild(s);
   }
 

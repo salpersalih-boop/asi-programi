@@ -1,14 +1,14 @@
 /* Planova service worker — çevrimdışı açılış + bildirim tıklaması.
    Yeni sürüm yayınlarken VERSION'ı artırın (index.html'deki ?v= ile aynı tutun). */
-const VERSION = 'planova-7.7';
+const VERSION = 'planova-7.8';
 const SHELL = [
   './',
   './index.html',
-  './style.css?v=7.7',
-  './privacy.js?v=7.7',
-  './auth.js?v=7.7',
-  './account.js?v=7.7',
-  './script.js?v=7.7',
+  './style.css?v=7.8',
+  './privacy.js?v=7.8',
+  './auth.js?v=7.8',
+  './account.js?v=7.8',
+  './script.js?v=7.8',
   './firebase-config.js',
   './planova-icon.png',
   './manifest.webmanifest',

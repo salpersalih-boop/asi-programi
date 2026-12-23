@@ -13,7 +13,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Planova">
-  <link rel="stylesheet" href="style.css?v=7.7">
+  <link rel="stylesheet" href="style.css?v=7.8">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -91,6 +91,7 @@
           </div>
         </div>
         <!-- Hızlı Koyu / Açık Mod Butonu -->
+        <button id="global-search-btn" class="theme-toggle-btn gs-open-btn" type="button" title="Ara (Ctrl+K)" aria-label="Ara" aria-haspopup="dialog">🔍</button>
         <button id="theme-toggle-btn" class="theme-toggle-btn" title="Koyu / Açık Mod Değiştir" aria-label="Tema Değiştir">
           <span id="theme-toggle-icon">🌙</span>
         </button>
@@ -1282,6 +1283,13 @@
             </div>
           </div>
 
+          <!-- 👋 Tanıtım turu -->
+          <div class="settings-card glass-card" id="settings-tour-card">
+            <div class="settings-card-head"><h3>👋 Tanıtım Turu</h3></div>
+            <p>Planova'da neyin nerede olduğunu 4 kısa adımda gösterir.</p>
+            <button type="button" class="btn btn-ghost btn-sm" id="tour-restart-btn">Turu tekrar başlat</button>
+          </div>
+
           <!-- 🔔 Hatırlatıcılar -->
           <div class="settings-card glass-card" id="settings-reminders-card">
             <div class="settings-card-head">
@@ -2276,8 +2284,8 @@
       });
     }
   </script>
-  <script src="privacy.js?v=7.7"></script>
-  <script src="auth.js?v=7.7"></script>
-  <script src="account.js?v=7.7"></script>
+  <script src="privacy.js?v=7.8"></script>
+  <script src="auth.js?v=7.8"></script>
+  <script src="account.js?v=7.8"></script>
 </body>
 </html>
