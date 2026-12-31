@@ -1,19 +1,19 @@
 /* Planova service worker — çevrimdışı açılış + bildirim tıklaması.
    Yeni sürüm yayınlarken VERSION'ı artırın (index.html'deki ?v= ile aynı tutun). */
-const VERSION = 'planova-7.8';
+const VERSION = 'planova-8.0';
 const SHELL = [
   './',
   './index.html',
-  './style.css?v=7.8',
-  './privacy.js?v=7.8',
-  './auth.js?v=7.8',
-  './account.js?v=7.8',
-  './script.js?v=7.8',
+  './style.css?v=8.0',
+  './privacy.js?v=8.0',
+  './auth.js?v=8.0',
+  './account.js?v=8.0',
+  './script.js?v=8.0',
   './firebase-config.js',
-  './planova-icon.png',
+  './planova-icon.webp',
   './manifest.webmanifest',
-  './icons/icon-192.png',
-  './icons/icon-512.png'
+  './icons/favicon-64.png',
+  './icons/icon-192.png'
 ];
 // Dışarıdan önbelleğe alınabilecek statik kaynaklar (Firebase SDK, yazı tipleri)
 const CDN = /^https:\/\/(www\.gstatic\.com\/firebasejs\/|cdn\.jsdelivr\.net\/npm\/firebase@|fonts\.googleapis\.com\/|fonts\.gstatic\.com\/)/;
@@ -21,7 +21,7 @@ const CDN = /^https:\/\/(www\.gstatic\.com\/firebasejs\/|cdn\.jsdelivr\.net\/npm
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(VERSION)
-      .then((c) => Promise.all(SHELL.map((u) => c.add(u).catch(() => null))))
+      .then((c) => Promise.all(SHELL.map((u) => c.add(new Request(u, { cache: 'reload' })).catch(() => null))))
       .then(() => self.skipWaiting())
   );
 });
@@ -90,4 +90,9 @@ self.addEventListener('notificationclick', (event) => {
       return self.clients.openWindow ? self.clients.openWindow(target) : null;
     })
   );
+});
+
+// Açık sayfa "hangi sürümdesin?" diye sorar; yeni sürüm bandı buna göre çıkar
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'version' && event.ports[0]) event.ports[0].postMessage(VERSION);
 });

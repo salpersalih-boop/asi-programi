@@ -4,8 +4,19 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" content="Planova ✨ — Kişisel Ajanda ve Üretkenlik Uygulaması. Görevler, dersler, hedefler, notlar ve odaklanma sayacı.">
+  <!-- WhatsApp / sosyal medya önizlemesi. Alan adı değişince iki adresi güncelle. -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Planova">
+  <meta property="og:locale" content="tr_TR">
+  <meta property="og:title" content="Planova — Öğrenci ajandan">
+  <meta property="og:description" content="Görevlerin, derslerin, devamsızlığın ve sınavların tek yerde. Ücretsiz.">
+  <meta property="og:url" content="https://salpersalih-boop.github.io/asi-programi/">
+  <meta property="og:image" content="https://salpersalih-boop.github.io/asi-programi/icons/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
   <title>Planova ✨ — Kişisel Ajanda</title>
-  <link rel="icon" type="image/png" href="planova-icon.png">
+  <link rel="icon" type="image/png" href="icons/favicon-64.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="theme-color" content="#0B0F19">
@@ -13,7 +24,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Planova">
-  <link rel="stylesheet" href="style.css?v=7.8">
+  <link rel="stylesheet" href="style.css?v=8.0">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Outfit:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
@@ -60,7 +71,7 @@
           <span></span><span></span><span></span>
         </button>
         <div class="app-logo-wrap">
-          <img src="planova-icon.png" alt="Planova" class="app-logo-img">
+          <img src="planova-icon.webp" alt="Planova" class="app-logo-img">
           <h1 class="app-logo">Planova <span class="sparkle">✨</span></h1>
         </div>
       </div>
@@ -107,7 +118,7 @@
     <nav id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <div class="sidebar-logo-wrap">
-          <img src="planova-icon.png" alt="Planova" class="sidebar-logo-img">
+          <img src="planova-icon.webp" alt="Planova" class="sidebar-logo-img">
           <h2 class="sidebar-logo">Planova <span class="sparkle">✨</span></h2>
         </div>
       </div>
@@ -1155,6 +1166,10 @@
               <button class="pomo-preset" data-minutes="45">45 dk</button>
               <button class="pomo-preset" data-minutes="60">60 dk</button>
             </div>
+            <div class="pomo-course-wrap">
+              <label for="pomo-course">Ders</label>
+              <select id="pomo-course"></select>
+            </div>
             <div class="pomo-ring">
               <svg class="pomo-svg" viewBox="0 0 200 200">
                 <circle class="pomo-bg-circle" cx="100" cy="100" r="90" />
@@ -1174,6 +1189,7 @@
               🎉 Tebrikler! Odaklanma süresi tamamlandı!
             </div>
           </div>
+          <div id="pomo-week" class="pomo-week glass-card"></div>
         </div>
       </section>
 
@@ -1288,6 +1304,7 @@
             <div class="settings-card-head"><h3>👋 Tanıtım Turu</h3></div>
             <p>Planova'da neyin nerede olduğunu 4 kısa adımda gösterir.</p>
             <button type="button" class="btn btn-ghost btn-sm" id="tour-restart-btn">Turu tekrar başlat</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="news-open-btn">🎉 Son yenilikler</button>
           </div>
 
           <!-- 🔔 Hatırlatıcılar -->
@@ -1566,7 +1583,7 @@
           <div class="settings-card glass-card">
             <h3>ℹ️ Hakkında</h3>
             <div class="settings-about-branding">
-              <img src="planova-icon.png" alt="Planova" class="settings-about-icon">
+              <img src="planova-icon.webp" alt="Planova" class="settings-about-icon">
               <div>
                 <p><strong>Planova ✨</strong> — Kişisel Ajanda ve Üretkenlik Uygulaması</p>
                 <p class="text-muted">Google Play Store sürümü için hazırlanan yeni nesil üretkenlik ve düzen asistanı.</p>
@@ -1616,6 +1633,11 @@
         <div class="form-group">
           <label for="task-desc">Açıklama (isteğe bağlı)</label>
           <textarea id="task-desc" rows="3" placeholder="Detaylar..."></textarea>
+        </div>
+        <div class="form-group">
+          <label for="task-sub-new">Alt adımlar (isteğe bağlı)</label>
+          <div id="task-subs"></div>
+          <div class="sub-new"><input type="text" id="task-sub-new" maxlength="120" placeholder="Örn: Kaynakları topla"><button type="button" class="btn btn-ghost btn-sm" id="task-sub-add">Ekle</button></div>
         </div>
         <div class="form-group">
           <label for="task-due">Son tarih (isteğe bağlı)</label>
@@ -2220,7 +2242,7 @@
   <!-- ═══════════════════ GİRİŞ / KAYIT EKRANI ═══════════════════ -->
   <div id="auth-overlay" class="auth-overlay hidden">
     <div class="auth-card">
-      <img src="planova-icon.png" alt="Planova" class="auth-logo">
+      <img src="planova-icon.webp" alt="Planova" class="auth-logo">
       <h2 class="auth-brand">Planova ✨</h2>
       <div class="auth-tabs" role="tablist">
         <button type="button" id="auth-tab-login" class="auth-tab active" role="tab" aria-selected="true" data-mode="login">Giriş Yap</button>
@@ -2284,8 +2306,8 @@
       });
     }
   </script>
-  <script src="privacy.js?v=7.8"></script>
-  <script src="auth.js?v=7.8"></script>
-  <script src="account.js?v=7.8"></script>
+  <script src="privacy.js?v=8.0"></script>
+  <script src="auth.js?v=8.0"></script>
+  <script src="account.js?v=8.0"></script>
 </body>
 </html>

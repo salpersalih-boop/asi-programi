@@ -241,6 +241,7 @@
             due: body?.due || '',
             priority: body?.priority || 'normal',
             repeat: body?.repeat || 'none',
+            subs: Array.isArray(body?.subs) ? body.subs : [],
             created: body?.created || Date.now()
           };
           if (newTask.status === 'done') newTask.completedAt = Date.now();
@@ -269,6 +270,7 @@
               tasks.unshift({
                 id: 't-' + Date.now().toString(36) + Math.random().toString(36).substr(2, 4),
                 title: t.title, desc: t.desc || '', color: t.color, priority: t.priority || 'normal',
+                subs: (t.subs || []).map(x => ({ t: x.t, d: false })),
                 repeat: t.repeat, status: 'todo', due: nextRepeatDate(t.due, t.repeat), created: Date.now()
               });
             }
@@ -862,6 +864,8 @@
         Storage.remove('asi_notes');
         Storage.remove('asi_quicknotes');
         Storage.remove('asi_goals');
+        Storage.remove('asi_exams');
+        Storage.remove('asi_study_log');
         Storage.remove('asi_attendance_courses');
         Storage.remove('asi_attendance_records');
         Storage.remove('asi_books');
@@ -1103,6 +1107,40 @@
     }, 2800);
   }
 
+  // Silinen kaydı eski yerine koyan "Geri al" bildirimi
+  function takeItem(key, id) {
+    const list = Storage.get(key, []) || [];
+    const i = list.findIndex(x => x.id === id);
+    return i < 0 ? null : { key, i, item: list[i] };
+  }
+  function undoToast(msg, taken, after) {
+    if (!taken) return;
+    const container = $('#toast-container');
+    if (!container) return;
+    while (container.children.length >= 2) container.removeChild(container.firstChild);
+    const toast = document.createElement('div');
+    toast.className = 'toast info toast-undo';
+    const text = document.createElement('span');
+    text.textContent = msg;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'Geri al';
+    toast.append(text, btn);
+    container.appendChild(toast);
+    const timer = setTimeout(() => toast.remove(), 7000);
+    btn.addEventListener('click', async () => {
+      clearTimeout(timer);
+      toast.remove();
+      const list = Storage.get(taken.key, []) || [];
+      if (!list.some(x => x.id === taken.item.id)) {
+        list.splice(Math.min(taken.i, list.length), 0, taken.item);
+        Storage.set(taken.key, list);
+      }
+      await after();
+      showToast('Geri alındı ✓', 'success');
+    });
+  }
+
   // ─── Modal Yönetimi ───
   function openModal(id) {
     const m = document.getElementById(id);
@@ -1314,6 +1352,7 @@
           break;
         case 'pomodoro': 
           Pomodoro.updateDisplay(); 
+          StudyLog.render();
           break;
         case 'prayer': 
           if (typeof PrayerManager !== 'undefined') PrayerManager.renderPage(); 
@@ -1513,6 +1552,10 @@
             ${t.due && t.status !== 'done' ? dueBadgeHtml(t.due) : ''}
             ${t.repeat && t.repeat !== 'none' ? `<span class="task-repeat">🔁 ${REPEAT_LABELS[t.repeat] || ''}</span>` : ''}
           </div>` : ''}
+          ${(t.subs || []).length ? `<div class="task-subs">
+            <div class="task-subs-n">${t.subs.filter(x => x.d).length}/${t.subs.length} adım</div>
+            ${t.subs.map((x, i) => `<label class="chk"><input type="checkbox" data-sub="${i}" data-task="${t.id}" ${x.d ? 'checked' : ''}><span>${esc(x.t)}</span></label>`).join('')}
+          </div>` : ''}
           <div class="task-card-actions">
             <div class="move-btns">${moveButtons}</div>
             <button type="button" class="edit-task-btn" data-id="${t.id}">✏️</button>
@@ -1580,6 +1623,16 @@
           }
         });
       });
+      $$('.task-subs input').forEach(box => {
+        box.addEventListener('change', async () => {
+          const task = this._tasks.find(t => t.id === box.dataset.task);
+          if (!task) return;
+          const subs = task.subs.map((x, i) => i === Number(box.dataset.sub) ? { ...x, d: box.checked } : x);
+          task.subs = subs;
+          await apiFetch(`/tasks/${task.id}`, 'PUT', { subs });
+          box.closest('.task-subs').querySelector('.task-subs-n').textContent = `${subs.filter(x => x.d).length}/${subs.length} adım`;
+        });
+      });
       $$('.edit-task-btn').forEach(btn => {
         btn.addEventListener('click', (e) => {
           e.preventDefault();
@@ -1592,10 +1645,11 @@
           e.preventDefault();
           e.stopPropagation();
           confirmAction('Bu görevi silmek istediğinize emin misiniz?', async () => {
+            const taken = takeItem('asi_tasks', btn.dataset.id);
             await apiFetch(`/tasks/${btn.dataset.id}`, 'DELETE');
-            await this.render();
-            Dashboard.refresh();
-            showToast('Görev silindi', 'success');
+            const again = async () => { await this.render(); Dashboard.refresh(); };
+            await again();
+            undoToast('Görev silindi', taken, again);
           });
         });
       });
@@ -1640,7 +1694,34 @@
         if (this._prefillDue && $('#task-due')) { $('#task-due').value = this._prefillDue; }
         this._prefillDue = null;
       }
+      this.fillSubs(editId ? this._tasks.find(t => t.id === editId)?.subs : []);
       openModal('task-modal');
+    },
+
+    fillSubs(subs) {
+      $('#task-subs').innerHTML = '';
+      (subs || []).forEach(x => this.addSub(x));
+      $('#task-sub-new').value = '';
+    },
+    addSub(x) {
+      const row = document.createElement('div');
+      row.className = 'sub-row';
+      row.innerHTML = '<input type="checkbox" aria-label="Bitti"><input type="text" maxlength="120" aria-label="Adım"><button type="button" aria-label="Adımı sil">✕</button>';
+      row.children[0].checked = !!x.d;
+      row.children[1].value = x.t;
+      row.children[1].addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#task-sub-new').focus(); } });
+      row.children[2].addEventListener('click', () => row.remove());
+      $('#task-subs').appendChild(row);
+    },
+    takeNewSub() {
+      const inp = $('#task-sub-new'), t = inp.value.trim();
+      if (t) this.addSub({ t, d: false });
+      inp.value = '';
+      return !!t;
+    },
+    readSubs() {
+      this.takeNewSub(); // yazılıp eklenmemiş adım kaybolmasın
+      return $$('#task-subs .sub-row').map(r => ({ t: r.children[1].value.trim(), d: r.children[0].checked })).filter(x => x.t);
     },
 
     async saveTask() {
@@ -1656,12 +1737,13 @@
         showToast('Tekrarlayan görev için bir son tarih seç (ilk tekrar o gün olur).', 'warning');
         return;
       }
+      const subs = this.readSubs();
 
       if (id) {
         const task = this._tasks.find(t => t.id === id);
-        if (task) await apiFetch(`/tasks/${id}`, 'PUT', { ...task, title, desc, color, due, priority, repeat, repeatSpawned: task.repeat === repeat ? task.repeatSpawned : false });
+        if (task) await apiFetch(`/tasks/${id}`, 'PUT', { ...task, title, desc, color, due, priority, repeat, subs, repeatSpawned: task.repeat === repeat ? task.repeatSpawned : false });
       } else {
-        await apiFetch('/tasks', 'POST', { title, desc, color, due, priority, repeat, status: 'todo' });
+        await apiFetch('/tasks', 'POST', { title, desc, color, due, priority, repeat, subs, status: 'todo' });
       }
       closeModal('task-modal');
       await this.render();
@@ -1674,6 +1756,8 @@
 
     // Sürükle bırak (Tarayıcının sayfayı yenilemesini kesin olarak engeller)
     initDragDrop() {
+      $('#task-sub-add')?.addEventListener('click', () => { this.takeNewSub(); $('#task-sub-new').focus(); });
+      $('#task-sub-new')?.addEventListener('keydown', (e) => { if (e.key === 'Enter' && this.takeNewSub()) e.preventDefault(); });
       const board = $('.kanban-board');
       if (!board) return;
 
@@ -4935,9 +5019,11 @@
       // Sil
       $$('.goal-del-btn').forEach(btn => {
         btn.addEventListener('click', async () => {
+          const taken = takeItem('asi_goals', btn.dataset.id);
           await apiFetch(`/goals/${btn.dataset.id}`, 'DELETE');
-          await this.render();
-          Dashboard.refresh();
+          const again = async () => { await this.render(); Dashboard.refresh(); };
+          await again();
+          undoToast('Hedef silindi', taken, again);
         });
       });
     },
@@ -5402,6 +5488,7 @@
     async deleteNote(id) {
       if (!id) return;
       clearTimeout(this.autoSaveTimer);
+      const taken = takeItem('asi_notes', id);
       await apiFetch(`/notes/${id}`, 'DELETE');
       this._notes = this._notes.filter(n => n.id !== id);
 
@@ -5414,7 +5501,13 @@
       }
 
       this.renderList();
-      showToast('Not silindi', 'success');
+      undoToast('Not silindi', taken, async () => {
+        await this.loadNotes();
+        this.renderList();
+        await this.openNote(id);
+        Dashboard.refresh();
+        if (typeof Kanban !== 'undefined' && Kanban.render) Kanban.render();
+      });
       Dashboard.refresh();
       if (typeof Kanban !== 'undefined' && Kanban.render) Kanban.render();
     },
@@ -5461,6 +5554,55 @@
   // POMODORO
   // ═══════════════════════════════════════════════════════
 
+  // Ders bazında çalışma süresi — asi_study_log: { 'YYYY-MM-DD': { dersId | '_': dakika } }
+  const StudyLog = {
+    KEY: 'asi_study_log',
+    all() { return Storage.get(this.KEY, {}) || {}; },
+    add(courseId, mins) {
+      if (!(mins > 0)) return;
+      const log = this.all(), day = formatDateShort(new Date()), id = courseId || '_';
+      log[day] = log[day] || {};
+      log[day][id] = (Number(log[day][id]) || 0) + mins;
+      Object.keys(log).sort().slice(0, -180).forEach(k => delete log[k]); // en çok 180 çalışma günü
+      Storage.set(this.KEY, log);
+    },
+    week() {
+      const log = this.all(), mon = getMonday(new Date()), sum = {};
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(mon); d.setDate(d.getDate() + i);
+        Object.entries(log[formatDateShort(d)] || {}).forEach(([id, m]) => { sum[id] = (sum[id] || 0) + (Number(m) || 0); });
+      }
+      return sum;
+    },
+    fmt(m) { m = Math.round(m); const h = Math.floor(m / 60); return h ? `${h} sa${m % 60 ? ` ${m % 60} dk` : ''}` : `${m} dk`; },
+    selected() { return $('#pomo-course')?.value || ''; },
+    select(id) {
+      const sel = $('#pomo-course');
+      if (!sel || sel.disabled) return;
+      if ([...sel.options].some(o => o.value === id)) sel.value = id;
+      try { localStorage.setItem('planova_pomo_course', sel.value); } catch (_) {}
+    },
+    render() {
+      const sel = $('#pomo-course'), box = $('#pomo-week');
+      if (!sel || !box) return;
+      const esc = Dashboard.escapeHtml, courses = School.courses();
+      let cur = sel.value;
+      if (!sel.options.length) { try { cur = localStorage.getItem('planova_pomo_course') || ''; } catch (_) {} }
+      sel.innerHTML = '<option value="">Ders seçmeden çalış</option>' + courses.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('');
+      sel.value = courses.some(c => c.id === cur) ? cur : '';
+      const sum = this.week(), rows = {};
+      Object.entries(sum).forEach(([id, m]) => {
+        const n = id === '_' ? 'Ders seçilmeden' : courses.find(c => c.id === id)?.name || 'Silinen ders';
+        rows[n] = (rows[n] || 0) + m;
+      });
+      const list = Object.entries(rows).sort((a, b) => b[1] - a[1]);
+      const max = list.length ? list[0][1] : 1, total = list.reduce((t, x) => t + x[1], 0);
+      box.innerHTML = `<div class="pw-top"><b>Bu hafta</b><span>${total ? this.fmt(total) : ''}</span></div>` + (list.length
+        ? list.map(([n, m]) => `<div class="pw-row"><span>${esc(n)}</span><b>${this.fmt(m)}</b><div class="sp-bar"><i style="width:${Math.max(3, m / max * 100)}%"></i></div></div>`).join('')
+        : '<p>Bir ders seçip sayacı bitir; hangi derse ne kadar çalıştığın burada birikir.</p>');
+    }
+  };
+
   const Pomodoro = {
     duration: 5 * 60, // saniye
     remaining: 5 * 60,
@@ -5485,6 +5627,8 @@
       $('#pomo-pause').addEventListener('click', () => this.pause());
       $('#pomo-resume').addEventListener('click', () => this.resume());
       $('#pomo-reset').addEventListener('click', () => this.reset());
+      $('#pomo-course')?.addEventListener('change', (e) => StudyLog.select(e.target.value));
+      StudyLog.render();
     },
 
     setDuration(mins) {
@@ -5494,10 +5638,12 @@
     },
 
     start() {
+      if (this.remaining <= 0) this.remaining = this.duration; // biten sayaç yeniden başlasın
       this.running = true;
       this.paused = false;
       this.startTime = Date.now();
       this.pausedRemaining = this.remaining;
+      if ($('#pomo-course')) $('#pomo-course').disabled = true; // süre hangi derse yazılacak, belli olsun
 
       $('#pomo-start').classList.add('hidden');
       $('#pomo-pause').classList.remove('hidden');
@@ -5536,6 +5682,7 @@
       clearInterval(this.intervalId);
       this.remaining = this.duration;
       this.pausedRemaining = null;
+      if ($('#pomo-course')) $('#pomo-course').disabled = false;
 
       $('#pomo-start').classList.remove('hidden');
       $('#pomo-pause').classList.add('hidden');
@@ -5571,6 +5718,9 @@
         count: (Number(stats.count) || 0) + 1,
         minutes: (Number(stats.minutes) || 0) + Math.round(this.duration / 60)
       });
+      StudyLog.add(StudyLog.selected(), Math.round(this.duration / 60));
+      if ($('#pomo-course')) $('#pomo-course').disabled = false;
+      StudyLog.render();
 
       // Sesli bildirim (kullanıcı etkileşimi gerekebilir)
       this.playSound();
@@ -5711,9 +5861,11 @@
 
       $$('.qn-item-del').forEach(btn => {
         btn.addEventListener('click', async () => {
+          const taken = takeItem('asi_quicknotes', btn.dataset.id);
           await apiFetch(`/quicknotes/${btn.dataset.id}`, 'DELETE');
-          await this.render();
-          await this.updateBadge();
+          const again = async () => { await this.render(); await this.updateBadge(); };
+          await again();
+          undoToast('Hızlı not silindi', taken, again);
         });
       });
     },
@@ -9168,6 +9320,106 @@
       return { courses, nextExam };
     },
 
+    /* ─── Sınav konuları & günlük plan ───
+       exam.topics: [{ t: 'konu', d: 'bittiği gün' | '' }] */
+    planOf(e) {
+      const topics = e.topics || [], today = formatDateShort(new Date());
+      const rest = topics.map((x, i) => ({ ...x, i })).filter(x => !x.d);
+      const doneToday = topics.filter(x => x.d === today).length;
+      const days = Math.max(1, daysFromToday(e.date));         // sınav günü çalışma günü sayılmaz
+      const goal = Math.ceil((rest.length + doneToday) / days); // bugün bitmesi gereken konu
+      return { total: topics.length, done: topics.length - rest.length, rest, doneToday, goal, todo: rest.slice(0, Math.max(0, goal - doneToday)) };
+    },
+    setTopic(examId, i, done) {
+      const list = Storage.get('asi_exams', []) || [];
+      const e = list.find(x => x.id === examId);
+      if (!e?.topics?.[i]) return;
+      e.topics[i].d = done ? formatDateShort(new Date()) : '';
+      Storage.set('asi_exams', list);
+      this.renderDash();
+      if (!$('#att-tab-exams')?.classList.contains('hidden')) this.renderExams();
+    },
+    planHtml(exams) {
+      const esc = Dashboard.escapeHtml;
+      const list = exams.filter(e => (e.topics || []).length).map(e => ({ e, p: this.planOf(e) })).filter(x => x.p.rest.length || x.p.doneToday);
+      if (!list.length) return '';
+      return `<div class="sc-plan"><div class="sc-col-t">Bugünkü çalışma planı</div>${list.map(({ e, p }) => {
+        const pct = Math.round(p.done / p.total * 100);
+        const show = p.todo.slice(0, 5);
+        return `<div class="sp-exam">
+          <div class="sp-top"><b>${esc(this.examTitle(e))}</b><span>${p.done}/${p.total} konu</span></div>
+          <div class="sp-bar"><i style="width:${pct}%"></i></div>
+          ${show.length ? show.map(x => `<label class="chk"><input type="checkbox" data-topic="${x.i}" data-exam="${esc(e.id)}"><span>${esc(x.t)}</span></label>`).join('')
+            + (p.todo.length > show.length ? `<div class="sc-muted">+${p.todo.length - show.length} konu daha</div>` : '')
+            : `<div class="sp-ok">${p.rest.length ? 'Bugünlük tamam 🎉' : 'Bütün konular bitti 🎉'}</div>`}
+          ${e.courseId && p.rest.length ? `<button type="button" class="sc-link" data-study="${esc(e.courseId)}">⏱️ Çalışmaya başla</button>` : ''}
+        </div>`;
+      }).join('')}</div>`;
+    },
+    study(courseId) {
+      Nav.goTo('pomodoro');
+      StudyLog.select(courseId);
+    },
+
+    /* ─── Telefon takvimine ekleme ─── */
+    icsText(exams) {
+      const pad = (n) => String(n).padStart(2, '0');
+      const esc = (v) => String(v || '').replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n');
+      const day = (ymd, add = 0) => { const d = new Date(ymd + 'T00:00:00'); d.setDate(d.getDate() + add); return formatDateShort(d).replace(/-/g, ''); };
+      const stamp = new Date().toISOString().replace(/[-:]|\.\d{3}/g, '');
+      const alarm = (t) => ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Sınav hatırlatması', `TRIGGER:${t}`, 'END:VALARM'];
+      const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Planova//TR', 'CALSCALE:GREGORIAN'];
+      exams.forEach(e => {
+        lines.push('BEGIN:VEVENT', `UID:${e.id}@planova`, `DTSTAMP:${stamp}`, `SUMMARY:${esc(this.examTitle(e))}`);
+        const m = this.startMins(e.time);
+        if (m < 1440) {
+          const end = Math.min(m + 60, 1439), at = (x) => `${day(e.date)}T${pad(Math.floor(x / 60))}${pad(x % 60)}00`;
+          lines.push(`DTSTART:${at(m)}`, `DTEND:${at(end)}`, ...alarm('-P1D'), ...alarm('-PT2H'));
+        } else lines.push(`DTSTART;VALUE=DATE:${day(e.date)}`, `DTEND;VALUE=DATE:${day(e.date, 1)}`, ...alarm('-PT6H'));
+        if (e.place) lines.push(`LOCATION:${esc(e.place)}`);
+        if (e.note) lines.push(`DESCRIPTION:${esc(e.note)}`);
+        lines.push('END:VEVENT');
+      });
+      lines.push('END:VCALENDAR');
+      // Takvim biçimi satırları en çok 75 bayt ister
+      const enc = new TextEncoder();
+      return lines.map(l => {
+        let out = '', n = 0;
+        for (const ch of l) { const b = enc.encode(ch).length; if (n + b > 74) { out += '\r\n '; n = 1; } out += ch; n += b; }
+        return out;
+      }).join('\r\n') + '\r\n';
+    },
+    googleUrl(e) {
+      const ymd = e.date.replace(/-/g, ''), m = this.startMins(e.time), pad = (n) => String(n).padStart(2, '0');
+      const next = new Date(e.date + 'T00:00:00'); next.setDate(next.getDate() + 1);
+      const at = (x) => `${ymd}T${pad(Math.floor(x / 60))}${pad(x % 60)}00`;
+      const q = new URLSearchParams({ action: 'TEMPLATE', text: this.examTitle(e), location: e.place || '', details: e.note || '',
+        dates: m < 1440 ? `${at(m)}/${at(Math.min(m + 60, 1439))}` : `${ymd}/${formatDateShort(next).replace(/-/g, '')}` });
+      try { q.set('ctz', Intl.DateTimeFormat().resolvedOptions().timeZone); } catch (_) {}
+      return 'https://calendar.google.com/calendar/render?' + q;
+    },
+    openCalendar(id) {
+      const e = this.exams().find(x => x.id === id);
+      if (!e) return;
+      const up = this.exams().filter(x => daysFromToday(x.date) >= 0);
+      const body = openSheet('📅 Takvime ekle', `<div class="cal-add">
+        <p>Sınavı telefonunun takvimine ekle; Planova kapalıyken de takvimin hatırlatsın.</p>
+        <a class="btn btn-primary" target="_blank" rel="noopener">Google Takvim'e ekle</a>
+        <button type="button" class="btn btn-ghost" data-ics="one">iPhone / diğer takvim (dosya)</button>
+        ${up.length > 1 ? `<button type="button" class="btn btn-ghost" data-ics="all">Yaklaşan ${up.length} sınavın hepsi (dosya)</button>` : ''}
+        <small>Dosyayı açınca takvim uygulaman eklemeyi sorar. Sınavın tarihini sonra değiştirirsen takvime yeniden eklemen gerekir.</small></div>`);
+      if (!body) return;
+      body.querySelector('a').href = this.googleUrl(e);
+      body.querySelectorAll('[data-ics]').forEach(b => b.addEventListener('click', () => {
+        const url = URL.createObjectURL(new Blob([this.icsText(b.dataset.ics === 'all' ? up : [e])], { type: 'text/calendar;charset=utf-8' }));
+        const a = document.createElement('a');
+        a.href = url; a.download = 'planova-sinav.ics';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        closeSheet();
+      }));
+    },
+
     /* ─── Ana sayfa Okul kartı ─── */
     termStart() { return Storage.get('asi_att_term_start', null); },
     currentWeek() {
@@ -9240,12 +9492,19 @@
             <div class="sc-col"><div class="sc-col-t">Bugünkü derslerim</div>${todayHtml}</div>
             <div class="sc-col"><div class="sc-col-t">Yaklaşan sınavlar <button type="button" class="sc-link" data-sc="exam">+ Ekle</button></div>${examHtml}
               ${exams.length > 3 ? `<button type="button" class="sc-link" data-sc="exams">Tümünü gör (${exams.length}) →</button>` : ''}</div>
-          </div>`;
+          </div>
+          ${this.planHtml(exams)}`;
       }
 
       if (!box._bound) {
         box._bound = true;
+        box.addEventListener('change', (ev) => {
+          const t = ev.target.closest('[data-topic]');
+          if (t) this.setTopic(t.dataset.exam, Number(t.dataset.topic), t.checked);
+        });
         box.addEventListener('click', async (ev) => {
+          const st = ev.target.closest('[data-study]');
+          if (st) return this.study(st.dataset.study);
           const m = ev.target.closest('[data-mark]');
           if (m && !m.disabled) {
             const week = this.currentWeek();
@@ -9324,6 +9583,14 @@
       const esc = Dashboard.escapeHtml;
       const all = this.exams().map(e => ({ ...e, days: daysFromToday(e.date) }));
       const up = all.filter(e => e.days >= 0), past = all.filter(e => e.days < 0).reverse();
+      const topics = (e) => {
+        const p = this.planOf(e);
+        return `<details class="exam-topics" data-open="${e.id}" ${this._open?.has(e.id) ? 'open' : ''}>
+          <summary><span>${p.done}/${p.total} konu bitti${e.days >= 0 && p.rest.length ? ` · bugün ${p.todo.length ? `${p.todo.length} konu` : 'tamam 🎉'}` : ''}</span>
+            <span class="sp-bar"><i style="width:${Math.round(p.done / p.total * 100)}%"></i></span></summary>
+          ${e.topics.map((x, i) => `<label class="chk"><input type="checkbox" data-topic="${i}" data-exam="${e.id}" ${x.d ? 'checked' : ''}><span>${esc(x.t)}</span></label>`).join('')}
+        </details>`;
+      };
       const row = (e) => `
         <li class="exam-item ${e.days < 0 ? 'is-past' : e.days <= 3 ? 'is-soon' : ''}">
           <div class="exam-count">${e.days < 0 ? '✓' : e.days === 0 ? 'Bugün' : e.days === 1 ? 'Yarın' : `<strong>${e.days}</strong><small>gün</small>`}</div>
@@ -9333,18 +9600,33 @@
             ${e.note ? `<em>${esc(e.note)}</em>` : ''}
           </div>
           <div class="exam-actions">
+            ${e.days >= 0 ? `<button type="button" class="workout-action-btn" data-cal="${e.id}" title="Takvime ekle" aria-label="Takvime ekle">📅</button>` : ''}
             <button type="button" class="workout-action-btn" data-edit="${e.id}" title="Düzenle">✏️</button>
             <button type="button" class="workout-action-btn" data-del="${e.id}" title="Sil">🗑️</button>
           </div>
+          ${(e.topics || []).length ? topics(e) : e.days >= 0 ? `<button type="button" class="sc-link exam-topics-add" data-edit="${e.id}" data-focus="1">+ Konuları ekle</button>` : ''}
         </li>`;
       box.innerHTML = `
         ${up.length ? `<ul class="exam-list">${up.map(row).join('')}</ul>` : '<div class="cal-empty">Yaklaşan sınav yok. “+ Sınav Ekle” ile vize ve finallerini gir; geri sayım ve hatırlatıcı gelsin.</div>'}
         ${past.length ? `<details class="exam-past"><summary>Geçmiş sınavlar (${past.length})</summary><ul class="exam-list">${past.map(row).join('')}</ul></details>` : ''}`;
-      box.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => this.openExamForm(b.dataset.edit)));
+      this._open = this._open || new Set();
+      box.querySelectorAll('[data-open]').forEach(d => d.addEventListener('toggle', () => { this._open[d.open ? 'add' : 'delete'](d.dataset.open); }));
+      box.querySelectorAll('[data-topic]').forEach(c => c.addEventListener('change', () => {
+        const { exam, topic } = c.dataset;
+        this.setTopic(exam, Number(topic), c.checked);
+        box.querySelector(`[data-exam="${exam}"][data-topic="${topic}"]`)?.focus();
+      }));
+      box.querySelectorAll('[data-cal]').forEach(b => b.addEventListener('click', () => this.openCalendar(b.dataset.cal)));
+      box.querySelectorAll('[data-edit]').forEach(b => b.addEventListener('click', () => {
+        this.openExamForm(b.dataset.edit);
+        if (b.dataset.focus) $('#exam-topics')?.focus();
+      }));
       box.querySelectorAll('[data-del]').forEach(b => b.addEventListener('click', () => {
+        const taken = takeItem('asi_exams', b.dataset.del);
         Storage.set('asi_exams', (Storage.get('asi_exams', []) || []).filter(x => x.id !== b.dataset.del));
-        this.renderExams();
-        TodayPanel.render();
+        const again = async () => { this.renderExams(); TodayPanel.render(); };
+        again();
+        undoToast('Sınav silindi', taken, again);
       }));
     },
 
@@ -9365,7 +9647,9 @@
             <div class="form-group"><label>Saat</label><input type="time" id="exam-time" value="${e?.time || ''}"></div>
           </div>
           <div class="form-group"><label>Yer (isteğe bağlı)</label><input type="text" id="exam-place" placeholder="Örn: B-204" value="${esc(e?.place || '')}"></div>
-          <div class="form-group"><label>Not (isteğe bağlı)</label><input type="text" id="exam-note" placeholder="Konular, hatırlatma…" value="${esc(e?.note || '')}"></div>
+          <div class="form-group"><label for="exam-topics">Konular (isteğe bağlı)</label><textarea id="exam-topics" rows="5" placeholder="Her satıra bir konu yaz&#10;Karar ağaçları&#10;K-NN">${esc((e?.topics || []).map(x => x.t).join('\n'))}</textarea>
+            <small class="text-muted">Kalan konuları sınava kadarki günlere böler, her gün kaç konu çalışacağını söyler.</small></div>
+          <div class="form-group"><label>Not (isteğe bağlı)</label><input type="text" id="exam-note" placeholder="Hatırlatma…" value="${esc(e?.note || '')}"></div>
           <div class="modal-actions"><button type="button" class="btn btn-ghost" data-modal="gen-modal">İptal</button><button type="submit" class="btn btn-primary">Kaydet</button></div>
         </form>`;
       const body = openSheet(e ? '📝 Sınavı Düzenle' : '📝 Sınav Ekle', html);
@@ -9387,6 +9671,12 @@
           place: body.querySelector('#exam-place').value.trim(),
           note: body.querySelector('#exam-note').value.trim()
         };
+        // Adı aynı kalan konunun "bitti" işareti korunur
+        const old = (e?.topics || []).slice();
+        item.topics = body.querySelector('#exam-topics').value.split('\n').map(x => x.trim().slice(0, 160)).filter(Boolean).slice(0, 100).map(t => {
+          const i = old.findIndex(o => o.t === t);
+          return { t, d: i < 0 ? '' : old.splice(i, 1)[0].d };
+        });
         const list = (Storage.get('asi_exams', []) || []).filter(x => x.id !== item.id);
         list.push(item);
         Storage.set('asi_exams', list);
@@ -10020,7 +10310,7 @@
       const day = (d) => d ? new Date(d + 'T00:00:00').toLocaleDateString('tr-TR', { day: 'numeric', month: 'short' }) : '';
       return [
         { page: 'kanban', icon: '📋', name: 'Görevler', items: () => list('asi_tasks').map(t => ({
-          id: t.id, title: t.title, text: t.desc, sub: [status[t.status] || 'Devam ediyor', day(t.due)].filter(Boolean).join(' · ') })) },
+          id: t.id, title: t.title, text: `${t.desc || ''} ${(t.subs || []).map(x => x.t).join(' ')}`, sub: [status[t.status] || 'Devam ediyor', day(t.due)].filter(Boolean).join(' · ') })) },
         { page: 'notebook', icon: '📝', name: 'Notlar', items: () => list('asi_notes').map(n => {
           const lines = String(n.content || '').split('\n').map(x => x.trim()).filter(Boolean);
           return { id: n.id, title: n.title || lines[0] || 'Başlıksız not', text: n.content, sub: '', snippet: true };
@@ -10030,7 +10320,7 @@
         { page: 'attendance', kind: 'course', icon: '🎓', name: 'Dersler', items: () => list('asi_attendance_courses').map(c => ({
           id: c.id, title: c.name, text: c.code, sub: [c.code, c.day, c.time].filter(Boolean).join(' · ') })) },
         { page: 'attendance', kind: 'exam', icon: '⏰', name: 'Sınavlar', items: () => list('asi_exams').map(e => ({
-          id: e.id, title: School.examTitle(e), text: '', sub: [day(e.date), e.time].filter(Boolean).join(' · ') })) },
+          id: e.id, title: School.examTitle(e), text: (e.topics || []).map(x => x.t).join(' '), sub: [day(e.date), e.time].filter(Boolean).join(' · ') })) },
         { page: 'goals', icon: '🎯', name: 'Haftalık Hedefler', items: () => list('asi_goals').map(g => ({
           id: g.id, title: g.title, text: '', sub: g.done ? 'Tamamlandı' : 'Devam ediyor', key: g.periodKey })) },
       ].filter(g => ModuleManager.isModuleVisible(g.page));
@@ -10289,6 +10579,110 @@
     }
   };
 
+  /* ─── 🎉 Yenilikler penceresi: önemli bir güncellemeden sonra bir kez çıkar ───
+     Yeni bir şey duyurmak için: id'yi değiştir, items'ı yaz. Küçük düzeltmede dokunma. */
+  const News = {
+    KEY: 'asi_news_seen',
+    CURRENT: {
+      id: '8.0',
+      items: [
+        ['🎯', 'Sınav konuları', 'Sınavına konularını yaz; Planova kalan günlere bölüp bugün kaç konu çalışacağını söylesin.'],
+        ['⏱️', 'Hangi derse ne kadar çalıştın?', 'Pomodoroda ders seç, haftalık çalışma süren ders ders biriksin.'],
+        ['🔍', 'Arama', 'Üstteki büyüteçle görev, not, kitap, ders ve sınavlarını tek yerden bul.'],
+        ['✅', 'Alt adımlar ve geri al', 'Görevini küçük adımlara böl. Yanlışlıkla sildiğini "Geri al" ile kurtar.'],
+      ]
+    },
+
+    open() {
+      Storage.set(this.KEY, this.CURRENT.id);
+      if (document.querySelector('.news')) return;
+      const back = document.activeElement;
+      const el = document.createElement('div');
+      el.className = 'news';
+      el.innerHTML = `<div class="news-card" role="dialog" aria-modal="true" aria-labelledby="news-t">
+        <h3 id="news-t">🎉 Planova'da yenilikler</h3>
+        <ul>${this.CURRENT.items.map(([i, t, d]) => `<li><span aria-hidden="true">${i}</span><div><b>${t}</b><p>${d}</p></div></li>`).join('')}</ul>
+        <button type="button" class="btn btn-primary">Tamam</button></div>`;
+      const close = () => { el.remove(); back?.focus?.(); };
+      el.addEventListener('click', (e) => { if (e.target === el || e.target.closest('button')) close(); });
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') { e.stopPropagation(); close(); }
+        if (e.key === 'Tab') e.preventDefault(); // tek düğme var
+      });
+      document.body.appendChild(el);
+      el.querySelector('button').focus();
+    },
+
+    init() {
+      $('#news-open-btn')?.addEventListener('click', () => this.open());
+      if (Storage.get(this.KEY, null) === this.CURRENT.id) return;
+      // İlk kez gelen kişiye her şey yeni: ona tur çıkıyor, yenilik penceresi çıkmasın
+      if (!Storage.get(Tour.KEY, false)) { Storage.set(this.KEY, this.CURRENT.id); return; }
+      let n = 0;
+      const wait = setInterval(() => {
+        if (++n > 240) return clearInterval(wait);
+        const splash = $('#splash-screen');
+        const busy = Tour.active || $('#app')?.classList.contains('hidden') || (splash && getComputedStyle(splash).display !== 'none')
+          || [...document.querySelectorAll('.modal-overlay, .acct-root, .pv-modal, .gs-overlay')].some(m => !m.classList.contains('hidden'));
+        if (busy) return;
+        clearInterval(wait);
+        this.open();
+      }, 500);
+    }
+  };
+
+  /* ─── 🔄 "Yeni sürüm hazır" bandı ─── */
+  const Updater = {
+    PAGE: (document.currentScript?.src.match(/[?&]v=([\d.]+)/) || [])[1] || '',
+
+    swVersion() {
+      return new Promise((resolve) => {
+        const sw = navigator.serviceWorker.controller;
+        if (!sw) return resolve('');
+        const ch = new MessageChannel();
+        ch.port1.onmessage = (e) => resolve(String(e.data).replace('planova-', ''));
+        setTimeout(() => resolve(''), 3000);
+        sw.postMessage({ type: 'version' }, [ch.port2]);
+      });
+    },
+
+    async compare() {
+      const v = await this.swVersion();
+      if (v && this.PAGE && v !== this.PAGE) this.show();
+    },
+
+    show() {
+      if (document.querySelector('.upd')) return;
+      const el = document.createElement('div');
+      el.className = 'upd';
+      el.setAttribute('role', 'status');
+      el.innerHTML = '<span>✨ Planova\'nın yeni sürümü hazır</span><button type="button" class="btn btn-primary btn-sm" data-u="go">Yenile</button><button type="button" class="upd-x" data-u="x" aria-label="Sonra">✕</button>';
+      el.addEventListener('click', (e) => {
+        const u = e.target.closest('[data-u]')?.dataset.u;
+        if (u === 'x') el.remove();
+        if (u === 'go') {
+          e.target.disabled = true;
+          document.activeElement?.blur?.();
+          setTimeout(() => location.reload(), 900); // yarım kalan otomatik kayıt bitsin
+        }
+      });
+      document.body.appendChild(el);
+    },
+
+    init() {
+      const sw = navigator.serviceWorker;
+      if (!sw || !this.PAGE) return;
+      sw.addEventListener('controllerchange', () => this.compare());
+      // Uygulama açık unutulduysa: geri dönünce (en çok yarım saatte bir) yeni sürüme bak
+      let last = Date.now();
+      document.addEventListener('visibilitychange', async () => {
+        if (document.visibilityState !== 'visible' || Date.now() - last < 30 * 60000) return;
+        last = Date.now();
+        try { (await sw.getRegistration())?.update(); } catch (_) {}
+      });
+    }
+  };
+
   async function boot() {
     Theme.init();
     Splash.init();
@@ -10340,6 +10734,8 @@
 
     GlobalSearch.init();
     Tour.init();
+    News.init();
+    Updater.init();
   }
 
   if (document.readyState === 'loading') {
